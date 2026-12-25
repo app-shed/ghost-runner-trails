@@ -1,0 +1,126 @@
+name: Build signed Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'ghost-runner-trails-v2-source.zip.b64'
+      - '.github/workflows/build.yml'
+
+concurrency:
+  group: ghost-runner-android-release
+  cancel-in-progress: false
+
+permissions: {}
+env:
+  CI: 'true'
+  EXPO_NO_TELEMETRY: '1'
+  BUILD_TOOLS: '36.0.0'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android SDK
+        run: sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+      - name: Generate native Android project
+        run: |
+          base64 --decode ghost-runner-trails-v2-source.zip.b64 > ghost-runner-trails-v2-source.zip
+          unzip -q ghost-runner-trails-v2-source.zip -d source
+          cd source
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          ./node_modules/.bin/expo prebuild --platform android --no-install
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/build.gradle')
+          text = p.read_text()
+          marker = 'release {\n'
+          assert text.count(marker) == 1
+          before, after = text.split(marker, 1)
+          signing = '            signingConfig signingConfigs.debug\n'
+          assert after.count(signing) == 1
+          p.write_text(before + marker + after.replace(signing, '', 1))
+          wrapper = Path('android/gradle/wrapper/gradle-wrapper.properties')
+          props = wrapper.read_text()
+          assert 'gradle-8.14.3-bin.zip' in props
+          wrapper.write_text(props + '\ndistributionSha256Sum=bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531\n')
+          PY
+      - name: Build standalone app
+        working-directory: source/android
+        run: bash gradlew --no-daemon --stacktrace --max-workers=2 -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64 :app:assembleRelease
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: unsigned-apk
+          path: source/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  sign-release:
+    runs-on: ubuntu-24.04
+    needs: build
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: unsigned-apk
+      - name: Prepare Android signing tools
+        run: sdkmanager --install 'build-tools;36.0.0'
+      - name: Sign and verify Android APK
+        env:
+          KEYSTORE_B64: ${{ secrets.GHOST_RUNNER_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.GHOST_RUNNER_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_B64:?Missing repository release-signing key}"
+          : "${KEYSTORE_PASSWORD:?Missing repository release-signing password}"
+          umask 077
+          key_file=$(mktemp)
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$key_file"
+          unset KEYSTORE_B64
+          android_tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          "$android_tools/zipalign" -P 16 -f 4 app-release-unsigned.apk aligned.apk
+          "$android_tools/apksigner" sign --ks "$key_file" --ks-type PKCS12 --ks-key-alias ghost-runner --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --v4-signing-enabled false --out GhostRunnerTrails.apk aligned.apk
+          unset KEYSTORE_PASSWORD
+          "$android_tools/apksigner" verify --verbose --print-certs GhostRunnerTrails.apk | tee signing-verification.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 6ad5c8a3b5e41cf387021e27aa2d487b071670b6bc21d5547544a52cf762650a' signing-verification.txt
+          "$android_tools/zipalign" -c -P 16 4 GhostRunnerTrails.apk
+          "$android_tools/aapt" dump badging GhostRunnerTrails.apk > apk-info.txt
+          grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)' apk-info.txt
+          grep -Eq "^package: name='com\.ghostrunner\.trails' " apk-info.txt
+          grep -Fx "sdkVersion:'24'" apk-info.txt
+          if grep -E "^uses-permission.*(RECORD_AUDIO|SYSTEM_ALERT_WINDOW|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE)" apk-info.txt; then
+            echo 'Unexpected sensitive permission in the release APK' >&2
+            exit 1
+          fi
+          unzip -Z1 GhostRunnerTrails.apk | grep -Fx 'assets/index.android.bundle' > bundle-verification.txt
+          sha256sum GhostRunnerTrails.apk > SHA256SUMS.txt
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="android-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" GhostRunnerTrails.apk SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Ghost Runner Trails 2.0.0 (Android build ${GITHUB_RUN_NUMBER})" \
+            --notes 'Download GhostRunnerTrails.apk on Android 7.0 or later. APK signature, package identity, embedded JS bundle and download checksum verified by the release build. No Play Store or Google Maps key required. See the repository README for setup and limitations.'
