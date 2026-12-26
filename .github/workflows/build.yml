@@ -4,8 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'ghost-runner-trails-v2-source.zip.b64'
-      - '.github/workflows/build.yml'
+      - 'ghost-runner-trails-v3-source.zip.b64'
 
 concurrency:
   group: ghost-runner-android-release
@@ -55,8 +54,8 @@ jobs:
           "$sdkmanager" --sdk_root="$sdk_root" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
       - name: Generate native Android project
         run: |
-          base64 --decode ghost-runner-trails-v2-source.zip.b64 > ghost-runner-trails-v2-source.zip
-          unzip -q ghost-runner-trails-v2-source.zip -d source
+          base64 --decode ghost-runner-trails-v3-source.zip.b64 > ghost-runner-trails-v3-source.zip
+          unzip -q ghost-runner-trails-v3-source.zip -d source
           cd source
           npm ci --ignore-scripts --no-audit --no-fund
           npm run typecheck
@@ -141,7 +140,18 @@ jobs:
           "$android_tools/aapt" dump badging GhostRunnerTrails.apk > apk-info.txt
           grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)' apk-info.txt
           grep -Eq "^package: name='com\.ghostrunner\.trails' " apk-info.txt
+          grep -F "versionCode='2' versionName='3.0.0'" apk-info.txt
           grep -Fx "sdkVersion:'24'" apk-info.txt
+          grep -Fx "targetSdkVersion:'36'" apk-info.txt
+          grep -Fx "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'" apk-info.txt
+          grep -Fx 'Verified using v2 scheme (APK Signature Scheme v2): true' signing-verification.txt
+          grep -Fx 'Verified using v3 scheme (APK Signature Scheme v3): true' signing-verification.txt
+          "$android_tools/aapt" dump xmltree GhostRunnerTrails.apk AndroidManifest.xml > manifest-info.txt
+          grep -Eq 'android:allowBackup.*0x0$' manifest-info.txt
+          if grep -Eq 'android:debuggable.*0xffffffff$' manifest-info.txt; then
+            echo 'Release APK is debuggable' >&2
+            exit 1
+          fi
           if grep -E "^uses-permission.*(RECORD_AUDIO|SYSTEM_ALERT_WINDOW|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE)" apk-info.txt; then
             echo 'Unexpected sensitive permission in the release APK' >&2
             exit 1
@@ -156,5 +166,5 @@ jobs:
           tag="android-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           gh release create "$tag" GhostRunnerTrails.apk SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Ghost Runner Trails 2.0.0 (Android build ${GITHUB_RUN_NUMBER})" \
-            --notes 'Download GhostRunnerTrails.apk on Android 7.0 or later. APK signature, package identity, embedded JS bundle and download checksum verified by the release build. No Play Store or Google Maps key required. See the repository README for setup and limitations.'
+            --title "Ghost Runner Trails 3.0.0 (Android build ${GITHUB_RUN_NUMBER})" \
+            --notes 'Download GhostRunnerTrails.apk on Android 7.0 or later. APK signature, package identity, embedded JS bundle and download checksum verified by the release build. Adds five-run comparison and batch GPX/TCX import. Install over the previous signed release to keep on-device data. Maps need an internet connection unless a matching offline map pack is downloaded.'
