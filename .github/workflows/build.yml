@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'ghost-runner-trails-v3-source.zip.b64'
+      - 'ghost-runner-trails-v4-source.zip.b64'
 
 concurrency:
   group: ghost-runner-android-release
@@ -54,8 +54,9 @@ jobs:
           "$sdkmanager" --sdk_root="$sdk_root" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
       - name: Generate native Android project
         run: |
-          base64 --decode ghost-runner-trails-v3-source.zip.b64 > ghost-runner-trails-v3-source.zip
-          unzip -q ghost-runner-trails-v3-source.zip -d source
+          base64 --decode ghost-runner-trails-v4-source.zip.b64 > ghost-runner-trails-v4-source.zip
+          echo "53632fb1c18ce37d615ebbc1a94bb3731e851e4e6b8b1f3b8e80c210ccdc460e  ghost-runner-trails-v4-source.zip" | sha256sum -c -
+          unzip -q ghost-runner-trails-v4-source.zip -d source
           cd source
           npm ci --ignore-scripts --no-audit --no-fund
           npm run typecheck
@@ -140,7 +141,7 @@ jobs:
           "$android_tools/aapt" dump badging GhostRunnerTrails.apk > apk-info.txt
           grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)' apk-info.txt
           grep -Eq "^package: name='com\.ghostrunner\.trails' " apk-info.txt
-          grep -F "versionCode='2' versionName='3.0.0'" apk-info.txt
+          grep -F "versionCode='3' versionName='4.0.0'" apk-info.txt
           grep -Fx "sdkVersion:'24'" apk-info.txt
           grep -Fx "targetSdkVersion:'36'" apk-info.txt
           grep -Fx "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'" apk-info.txt
@@ -156,6 +157,23 @@ jobs:
             echo 'Unexpected sensitive permission in the release APK' >&2
             exit 1
           fi
+          cat > prior-permissions.txt <<'PERMISSIONS'
+          android.permission.ACCESS_BACKGROUND_LOCATION
+          android.permission.ACCESS_COARSE_LOCATION
+          android.permission.ACCESS_FINE_LOCATION
+          android.permission.ACCESS_NETWORK_STATE
+          android.permission.ACCESS_WIFI_STATE
+          android.permission.FOREGROUND_SERVICE
+          android.permission.FOREGROUND_SERVICE_LOCATION
+          android.permission.INTERNET
+          android.permission.MODIFY_AUDIO_SETTINGS
+          android.permission.USE_BIOMETRIC
+          android.permission.USE_FINGERPRINT
+          android.permission.VIBRATE
+          com.ghostrunner.trails.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+          PERMISSIONS
+          sed -nE "s/^uses-permission: name='([^']+)'.*/\1/p" apk-info.txt | LC_ALL=C sort > current-permissions.txt
+          diff -u prior-permissions.txt current-permissions.txt
           unzip -Z1 GhostRunnerTrails.apk | grep -Fx 'assets/index.android.bundle' > bundle-verification.txt
           sha256sum GhostRunnerTrails.apk > SHA256SUMS.txt
       - name: Publish verified release
@@ -166,5 +184,5 @@ jobs:
           tag="android-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           gh release create "$tag" GhostRunnerTrails.apk SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Ghost Runner Trails 3.0.0 (Android build ${GITHUB_RUN_NUMBER})" \
-            --notes 'Download GhostRunnerTrails.apk on Android 7.0 or later. APK signature, package identity, embedded JS bundle and download checksum verified by the release build. Adds five-run comparison and batch GPX/TCX import. Install over the previous signed release to keep on-device data. Maps need an internet connection unless a matching offline map pack is downloaded.'
+            --title "Ghost Runner Trails 4.0.0 (Android build ${GITHUB_RUN_NUMBER})" \
+            --notes 'Download GhostRunnerTrails.apk on Android 7.0 or later. APK signature, package identity, embedded JS bundle and download checksum verified by the release build. Improves Past Runs replay, adds a pre-race countdown with optional haptics, and lets you frame offline map packs by panning and zooming. Offline downloads use OpenFreeMap; MapTiler remains online-only. Install over the previous signed release to keep on-device data. Maps need an internet connection unless a matching offline map pack is downloaded.'
